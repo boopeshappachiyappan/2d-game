@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desert Rally</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: #1e1610;
+      color: #f7e9d3;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+
+    .hud {
+      width: min(960px, 96vw);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: #2b2017;
+      border: 2px solid #5a422c;
+      border-bottom: none;
+      border-radius: 10px 10px 0 0;
+      gap: 12px;
+    }
+
+    .title {
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      color: #f6c445;
+      font-size: 1.05rem;
+      text-transform: uppercase;
+    }
+
+    .stats {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+
+    .stat-label {
+      color: #b89f82;
+      font-weight: 500;
+      margin-right: 4px;
+    }
+
+    .fuel-low {
+      color: #ff6b57;
+    }
+
+    .btn {
+      background: #f6c445;
+      color: #24190e;
+      border: none;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 0.88rem;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+
+    .btn:hover {
+      background: #ffd363;
+    }
+
+    .btn:active {
+      transform: scale(0.96);
+    }
+
+    .canvas-wrap {
+      position: relative;
+      width: min(960px, 96vw);
+      aspect-ratio: 16 / 10;
+      border: 2px solid #5a422c;
+      border-radius: 0 0 10px 10px;
+      overflow: hidden;
+      background: #e2b878;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(24, 16, 10, 0.72);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    .overlay.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .overlay h2 {
+      font-size: 2rem;
+      color: #f6c445;
+      letter-spacing: 0.04em;
+    }
+
+    .overlay p {
+      font-size: 1rem;
+      color: #f2dfc4;
+      max-width: 420px;
+      line-height: 1.45;
+    }
+
+    .controls-hint {
+      margin-top: 6px;
+      font-size: 0.8rem;
+      color: #a98e70;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="title">Desert Rally</div>
+    <div class="stats">
+      <div><span class="stat-label">Score</span><span id="scoreVal">0</span></div>
+      <div><span class="stat-label">Time</span><span id="timeVal">0.0s</span></div>
+      <div><span class="stat-label">Fuel</span><span id="fuelVal">60</span></div>
+    </div>
+    <button class="btn" id="restartBtn" type="button">Restart (R)</button>
+  </div>
+
+  <div class="canvas-wrap">
+    <canvas id="gameCanvas" width="960" height="600"></canvas>
+    <div class="overlay" id="overlay">
+      <h2 id="overlayTitle">Finish!</h2>
+      <p id="overlayMsg"></p>
+      <button class="btn" id="overlayBtn" type="button">Play Again</button>
+    </div>
+  </div>
+
+  <div class="controls-hint">Drive: Arrow Keys or WASD &bull; Restart: R</div>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const scoreEl = document.getElementById("scoreVal");
+    const timeEl = document.getElementById("timeVal");
+    const fuelEl = document.getElementById("fuelVal");
+    const restartBtn = document.getElementById("restartBtn");
+    const overlay = document.getElementById("overlay");
+    const overlayTitle = document.getElementById("overlayTitle");
+    const overlayMsg = document.getElementById("overlayMsg");
+    const overlayBtn = document.getElementById("overlayBtn");
+
+    const W = canvas.width;
+    const H = canvas.height;
+    const INITIAL_FUEL = 60;
+
+    // Road geometry:
+    // Entry road -> splits into two forks (top fork & bottom fork) -> merges -> finish line
+    const roadSegments = [
+      // Start straight
+      { x1: 40, y1: 300, x2: 230, y2: 300, width: 76 },
+      // Top fork
+      { x1: 230, y1: 300, x2: 370, y2: 145, width: 64 },
+      { x1: 370, y1: 145, x2: 600, y2: 145, width: 64 },
+      { x1: 600, y1: 145, x2: 730, y2: 300, width: 64 },
+      // Bottom fork
+      { x1: 230, y1: 300, x2: 370, y2: 455, width: 68 },
+      { x1: 370, y1: 455, x2: 600, y2: 455, width: 68 },
+      { x1: 600, y1: 455, x2: 730, y2: 300, width: 68 },
+      // Final stretch to finish line
+      { x1: 730, y1: 300, x2: 910, y2: 300, width: 78 }
+    ];
+
+    const finishLine = {
+      x: 865,
+      y: 258,
+      width: 22,
+      height: 84
+    };
+
+    const dunes = [
+      { x: 140, y: 110, rx: 85, ry: 32, rot: -0.2 },
+      { x: 485, y: 300, rx: 95, ry: 42, rot: 0.1 },
+      { x: 820, y: 115, rx: 75, ry: 28, rot: 0.25 },
+      { x: 155, y: 495, rx: 80, ry: 30, rot: 0.18 },
+      { x: 815, y: 490, rx: 85, ry: 30, rot: -0.22 }
+    ];
+
+    const obstacles = [
+      { x: 485, y: 300, r: 22, type: "rock" },
+      { x: 430, y: 270, r: 14, type: "cactus" },
+      { x: 540, y: 330, r: 14, type: "cactus" },
+      { x: 130, y: 190, r: 16, type: "rock" },
+      { x: 120, y: 420, r: 14, type: "cactus" },
+      { x: 825, y: 190, r: 16, type: "cactus" },
+      { x: 825, y: 410, r: 17, type: "rock" }
+    ];
+
+    const initialPickups = [
+      { x: 485, y: 145, r: 13, value: 15, kind: "fuel" },
+      { x: 485, y: 455, value: 250, r: 13, kind: "bonus" },
+      { x: 785, y: 300, value: 150, r: 13, kind: "bonus" }
+    ];
+
+    const keys = {};
+    let car;
+    let pickups;
+    let particles;
+    let score;
+    let elapsedTime;
+    let fuel;
+    let gameState; // "playing" | "won" | "lost"
+    let lastTimestamp = 0;
+
+    function resetGame() {
+      car = {
+        x: 82,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        angle: 0,
+        speed: 0,
+        width: 34,
+        height: 18,
+        maxX: 82
+      };
+      pickups = initialPickups.map((p) => ({ ...p, collected: false }));
+      particles = [];
+      score = 0;
+      elapsedTime = 0;
+      fuel = INITIAL_FUEL;
+      gameState = "playing";
+      overlay.classList.remove("visible");
+      updateHud();
+    }
+
+    function updateHud() {
+      scoreEl.textContent = Math.floor(score);
+      timeEl.textContent = elapsedTime.toFixed(1) + "s";
+      const displayFuel = Math.max(0, Math.ceil(fuel));
+      fuelEl.textContent = displayFuel;
+      fuelEl.classList.toggle("fuel-low", displayFuel <= 15);
+    }
+
+    function distToSegment(px, py, x1, y1, x2, y2) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+      let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+      t = Math.max(0, Math.min(1, t));
+      const projX = x1 + t * dx;
+      const projY = y1 + t * dy;
+      return Math.hypot(px - projX, py - projY);
+    }
+
+    function isOnRoad(x, y) {
+      for (const seg of roadSegments) {
+        const d = distToSegment(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
+        if (d <= seg.width * 0.5) return true;
+      }
+      return false;
+    }
+
+    function spawnDust(x, y, onRoad) {
+      if (particles.length > 80) return;
+      particles.push({
+        x: x + (Math.random() - 0.5) * 8,
+        y: y + (Math.random() - 0.5) * 8,
+        vx: (Math.random() - 0.5) * 18,
+        vy: (Math.random() - 0.5) * 18,
+        life: 0.45,
+        maxLife: 0.45,
+        size: onRoad ? 4 : 6,
+        color: onRoad ? "rgba(184, 138, 82, 0.55)" : "rgba(218, 174, 108, 0.65)"
+      });
+    }
+
+    function endGame(won, title, message) {
+      gameState = won ? "won" : "lost";
+      overlayTitle.textContent = title;
+      overlayMsg.textContent = message;
+      overlay.classList.add("visible");
+    }
+
+    function update(dt) {
+      if (gameState !== "playing") return;
+
+      elapsedTime += dt;
+
+      const accelInput =
+        (keys["ArrowUp"] || keys["KeyW"] ? 1 : 0) -
+        (keys["ArrowDown"] || keys["KeyS"] ? 1 : 0);
+      const steerInput =
+        (keys["ArrowRight"] || keys["KeyD"] ? 1 : 0) -
+        (keys["ArrowLeft"] || keys["KeyA"] ? 1 : 0);
+
+      const onRoad = isOnRoad(car.x, car.y);
+      const maxSpeed = onRoad ? 250 : 135;
+      const accel = onRoad ? 260 : 165;
+
+      if (accelInput !== 0 && fuel > 0) {
+        car.speed += accelInput * accel * dt;
+        // Fuel drains faster when driving, slightly faster off-road
+        const drainRate = onRoad ? 3.2 : 4.4;
+        fuel = Math.max(0, fuel - drainRate * dt);
+      } else {
+        // Natural rolling friction
+        const friction = onRoad ? 190 : 260;
+        if (Math.abs(car.speed) <= friction * dt) {
+          car.speed = 0;
+        } else {
+          car.speed -= Math.sign(car.speed) * friction * dt;
+        }
+      }
+
+      // Clamp speed
+      car.speed = Math.max(-maxSpeed * 0.45, Math.min(maxSpeed, car.speed));
+
+      // Steering scales with movement
+      if (Math.abs(car.speed) > 8) {
+        const turnDir = car.speed >= 0 ? 1 : -1;
+        car.angle += steerInput * 3.1 * dt * turnDir;
+      }
+
+      car.x += Math.cos(car.angle) * car.speed * dt;
+      car.y += Math.sin(car.angle) * car.speed * dt;
+
+      // Keep car inside canvas
+      const pad = 20;
+      if (car.x < pad) { car.x = pad; car.speed *= 0.4; }
+      if (car.x > W - pad) { car.x = W - pad; car.speed *= 0.4; }
+      if (car.y < pad) { car.y = pad; car.speed *= 0.4; }
+      if (car.y > H - pad) { car.y = H - pad; car.speed *= 0.4; }
+
+      // Obstacle collisions
+      for (const obs of obstacles) {
+        const dx = car.x - obs.x;
+        const dy = car.y - obs.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = obs.r + 12;
+        if (dist < minDist && dist > 0.001) {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          car.x = obs.x + nx * minDist;
+          car.y = obs.y + ny * minDist;
+          car.speed *= -0.35;
+        }
+      }
+
+      // Forward progress score
+      if (car.x > car.maxX) {
+        score += (car.x - car.maxX) * 0.8;
+        car.maxX = car.x;
+      }
+
+      // Pickups
+      for (const p of pickups) {
+        if (p.collected) continue;
+        if (Math.hypot(car.x - p.x, car.y - p.y) < p.r + 16) {
+          p.collected = true;
+          if (p.kind === "fuel") {
+            fuel = Math.min(INITIAL_FUEL, fuel + p.value);
+          } else {
+            score += p.value;
+          }
+        }
+      }
+
+      // Dust particles
+      if (Math.abs(car.speed) > 35 && Math.random() < 0.65) {
+        const backX = car.x - Math.cos(car.angle) * 16;
+        const backY = car.y - Math.sin(car.angle) * 16;
+        spawnDust(backX, backY, onRoad);
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.life -= dt;
+        if (pt.life <= 0) particles.splice(i, 1);
+      }
+
+      // Check finish line
+      if (
+        car.x >= finishLine.x &&
+        car.x <= finishLine.x + finishLine.width + 12 &&
+        car.y >= finishLine.y &&
+        car.y <= finishLine.y + finishLine.height
+      ) {
+        const fuelBonus = Math.ceil(fuel) * 10;
+        const timeBonus = Math.max(0, Math.round((30 - elapsedTime) * 15));
+        score += fuelBonus + timeBonus;
+        updateHud();
+        endGame(
+          true,
+          "Finish Line!",
+          `Final Score: ${Math.floor(score)} • Time: ${elapsedTime.toFixed(1)}s • Fuel Left: ${Math.ceil(fuel)}`
+        );
+        return;
+      }
+
+      // Out of fuel
+      if (fuel <= 0 && Math.abs(car.speed) < 5) {
+        updateHud();
+        endGame(
+          false,
+          "Out of Fuel!",
+          `You ran out of fuel at ${elapsedTime.toFixed(1)}s with a score of ${Math.floor(score)}.`
+        );
+        return;
+      }
+
+      updateHud();
+    }
+
+    function drawDesertBackground() {
+      // Base sand
+      ctx.fillStyle = "#dfb572";
+      ctx.fillRect(0, 0, W, H);
+
+      // Soft sand dunes
+      for (const d of dunes) {
+        ctx.save();
+        ctx.translate(d.x, d.y);
+        ctx.rotate(d.rot);
+        ctx.fillStyle = "#d3a35c";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, d.rx, d.ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    function drawRoads() {
+      // Outer road border
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const seg of roadSegments) {
+        ctx.strokeStyle = "#b38146";
+        ctx.lineWidth = seg.width + 10;
+        ctx.beginPath();
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.lineTo(seg.x2, seg.y2);
+        ctx.stroke();
+      }
+
+      // Inner dirt track
+      for (const seg of roadSegments) {
+        ctx.strokeStyle = "#c99758";
+        ctx.lineWidth = seg.width;
+        ctx.beginPath();
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.lineTo(seg.x2, seg.y2);
+        ctx.stroke();
+      }
+
+      // Center dashed guide line
+      ctx.save();
+      ctx.setLineDash([12, 12]);
+      ctx.strokeStyle = "rgba(255, 236, 198, 0.35)";
+      ctx.lineWidth = 2;
+      for (const seg of roadSegments) {
+        ctx.beginPath();
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.lineTo(seg.x2, seg.y2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawFinishLine() {
+      const cols = 2;
+      const rows = 8;
+      const cellW = finishLine.width / cols;
+      const cellH = finishLine.height / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.fillStyle = (r + c) % 2 === 0 ? "#1b1b1b" : "#f8f8f8";
+          ctx.fillRect(
+            finishLine.x + c * cellW,
+            finishLine.y + r * cellH,
+            cellW,
+            cellH
+          );
+        }
+      }
+    }
+
+    function drawObstacles() {
+      for (const obs of obstacles) {
+        if (obs.type === "rock") {
+          ctx.fillStyle = "#7a6350";
+          ctx.beginPath();
+          ctx.arc(obs.x, obs.y, obs.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#917762";
+          ctx.beginPath();
+          ctx.arc(obs.x - 4, obs.y - 4, obs.r * 0.55, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Cactus
+          ctx.fillStyle = "#4d7c43";
+          ctx.beginPath();
+          ctx.arc(obs.x, obs.y, obs.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#629a55";
+          ctx.beginPath();
+          ctx.arc(obs.x - 3, obs.y - 3, obs.r * 0.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    function drawPickups() {
+      for (const p of pickups) {
+        if (p.collected) continue;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        if (p.kind === "fuel") {
+          ctx.fillStyle = "#d94336";
+          ctx.fillRect(-10, -12, 20, 24);
+          ctx.fillStyle = "#f7e9d3";
+          ctx.fillRect(-6, -4, 12, 8);
+        } else {
+          ctx.fillStyle = "#f6c445";
+          ctx.beginPath();
+          ctx.arc(0, 0, p.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#5a422c";
+          ctx.font = "bold 12px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("★", 0, 1);
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawParticles() {
+      for (const pt of particles) {
+        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawCar() {
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle);
+
+      // Wheels
+      ctx.fillStyle = "#1e1b18";
+      ctx.fillRect(-13, -11, 9, 4);
+      ctx.fillRect(5, -11, 9, 4);
+      ctx.fillRect(-13, 7, 9, 4);
+      ctx.fillRect(5, 7, 9, 4);
+
+      // Yellow car body
+      ctx.fillStyle = "#f6c445";
+      ctx.beginPath();
+      ctx.roundRect(-car.width / 2, -car.height / 2, car.width, car.height, 4);
+      ctx.fill();
+      ctx.strokeStyle = "#9c7211";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Windshield & rear window
+      ctx.fillStyle = "#2f3e46";
+      ctx.fillRect(2, -6, 8, 12);
+      ctx.fillRect(-11, -5, 5, 10);
+
+      // Headlights
+      ctx.fillStyle = "#fff6c7";
+      ctx.fillRect(car.width / 2 - 2, -7, 2, 4);
+      ctx.fillRect(car.width / 2 - 2, 3, 2, 4);
+
+      ctx.restore();
+    }
+
+    function render() {
+      drawDesertBackground();
+      drawRoads();
+      drawFinishLine();
+      drawObstacles();
+      drawPickups();
+      drawParticles();
+      drawCar();
+    }
+
+    function loop(timestamp) {
+      if (!lastTimestamp) lastTimestamp = timestamp;
+      const dt = Math.min(0.05, (timestamp - lastTimestamp) / 1000);
+      lastTimestamp = timestamp;
+
+      update(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      if (e.code === "KeyR") {
+        resetGame();
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+    });
+
+    restartBtn.addEventListener("click", resetGame);
+    overlayBtn.addEventListener("click", resetGame);
+
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
